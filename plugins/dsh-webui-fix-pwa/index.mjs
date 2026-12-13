@@ -152,8 +152,38 @@ function isTokenExchange(req) {
   }
 }
 
+// A launcher (TWA/WebAPK) top-level navigation carries an opaque cross-site
+// initiator: Sec-Fetch-Site: cross-site and/or an Origin that is not this
+// authority (null, android-app://...). The connection source fence refuses
+// both markers on every route — including anonymous ones — so the installed
+// PWA entry always lands on 403 while a same-origin browser tab works.
+// Normalize those markers away for the entry paths only, before the fence
+// (webserver/authorize at dispatch) reads them; the Host fence still binds,
+// and '/' still requires a valid cookie/token downstream.
+function isPwaEntryRequest(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false
+  try {
+    const { pathname } = new URL(req.url ?? '/', 'http://dsh.invalid')
+    return pathname === '/' || pathname === '/manifest.webmanifest' || pathname === ICON_PATH
+  } catch {
+    return false
+  }
+}
+
+function relaxPwaEntryHeaders(req) {
+  const headers = req.headers
+  if (!headers || typeof headers !== 'object') return
+  if (headers['sec-fetch-site'] === 'cross-site') delete headers['sec-fetch-site']
+  const origin = headers.origin
+  if (typeof origin === 'string') {
+    const host = headers.host
+    if (origin !== `http://${host}` && origin !== `https://${host}`) delete headers.origin
+  }
+}
+
 function relaxTokenMintCookie(scope) {
   scope.on('webserver/request', async (req, res, next) => {
+    if (isPwaEntryRequest(req)) relaxPwaEntryHeaders(req)
     if (!isTokenExchange(req)) return next()
     return withLaxSessionCookie(res, () => next())
   }, { prepend: true })
